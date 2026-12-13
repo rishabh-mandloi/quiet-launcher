@@ -1,0 +1,10 @@
+* text=auto
+
+# Shell script must keep LF to run on macOS/Linux; batch files want CRLF.
+gradlew text eol=lf
+*.bat   text eol=crlf
+
+*.jar binary
+*.ttf binary
+*.wav binary
+*.png binary
