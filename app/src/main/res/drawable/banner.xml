@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- TV banner: the same dot, alone on the page colour. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <path
+        android:fillColor="#FF0F0E0D"
+        android:pathData="M0,0h320v180h-320z" />
+    <path
+        android:fillColor="#FFEFEBE3"
+        android:pathData="M160,76a14,14 0,1 1,0 28a14,14 0,1 1,0 -28z" />
+</vector>

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Quiet</string>
+    <string name="home_switch_label">Quiet Home button</string>
+    <string name="home_switch_description">Opens Quiet whenever the Google TV home screen appears, so the Home button takes you to Quiet. It only notices when that home screen opens and reads nothing on screen.</string>
+
+    <style name="Theme.Quiet" parent="android:Theme.DeviceDefault.NoActionBar">
+        <!-- The page paints its own full-screen background; a window background would only be
+             one more full-screen fill per frame. -->
+        <item name="android:windowBackground">@null</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowShowWallpaper">false</item>
+        <item name="android:spotShadowAlpha">0.5</item>
+        <item name="android:ambientShadowAlpha">0.2</item>
+    </style>
+</resources>
