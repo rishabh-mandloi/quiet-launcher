@@ -1,8 +1,19 @@
 # Developing Quiet
 
-To build and install the app, see the [README](../README.md#install). Gradle finds the Android SDK
-through `ANDROID_HOME`, or `sdk.dir` in `local.properties`. Release builds are signed with the
-debug key; set up your own signing config before you distribute one.
+## Build
+
+You need [JDK 17](https://adoptium.net/temurin/releases/?version=17) and the
+[Android SDK](https://developer.android.com/studio). Gradle finds the SDK through `ANDROID_HOME`, or
+`sdk.dir` in `local.properties`. On macOS or Linux, use `./gradlew`.
+
+```powershell
+.\gradlew.bat assembleRelease
+```
+
+The app is written to `app/build/outputs/apk/release/app-release.apk`. It is signed with your
+computer's debug key (`debug.keystore` in the `.android` folder of your user account). Keep that
+file: with a different key, you have to uninstall Quiet before you can update it, which clears your
+favourites and order.
 
 ## Code
 

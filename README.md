@@ -12,16 +12,13 @@ No ads, no recommendations, no account.
 
 ## Install
 
-You need a TV, stick or box running Android 8 or later. There is no ready-made download yet, so
-you build the app on a computer with [JDK 17](https://adoptium.net/temurin/releases/?version=17)
-and the [Android SDK](https://developer.android.com/studio).
+You need a TV, stick or box running Android 8 or later.
 
-1. Download this project and build it. On macOS or Linux, use `./gradlew`.
+### From a computer (recommended)
 
-   ```powershell
-   .\gradlew.bat assembleRelease
-   ```
-
+1. Download [quiet-launcher.apk](https://github.com/rishabh-mandloi/quiet-launcher/releases/latest/download/quiet-launcher.apk)
+   and Google's [platform tools](https://developer.android.com/tools/releases/platform-tools),
+   which contain `adb`.
 2. On the TV, turn on **Developer options**, then USB or network debugging.
 3. Connect to the TV, using its own IP address, and accept the prompt on its screen.
 
@@ -32,12 +29,27 @@ and the [Android SDK](https://developer.android.com/studio).
 4. Install Quiet, then open it from the TV's app list.
 
    ```powershell
-   adb install -r app/build/outputs/apk/release/app-release.apk
+   adb install -r quiet-launcher.apk
    ```
 
-The app is signed with your computer's debug key (`debug.keystore` in the `.android` folder of
-your user account). Keep that file: with a different key, you have to uninstall Quiet before you
-can update it, which clears your favourites and order.
+Turn debugging off again when you're done.
+
+### On the TV itself
+
+Open the same download link in a browser or downloader app on the TV, and allow that app to install
+unknown apps. Everything works except, on Android 13 and later, possibly the Home button: Android
+can block that switch for apps installed this way. The switch then turns itself back off without
+saying why. To allow it, run this once from a computer connected as above:
+
+```powershell
+adb shell appops set dev.quiet.launcher ACCESS_RESTRICTED_SETTINGS allow
+```
+
+### Updating
+
+Install the new version over the old one; your favourites and order are kept. If you built Quiet
+yourself, uninstall it before you switch to the download, because the two are signed with different
+keys. To build it, see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#build).
 
 ## Make the Home button open Quiet
 
