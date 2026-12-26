@@ -90,7 +90,9 @@ Hold **OK** on any app for its options.
 Quiet is written in Kotlin with Jetpack Compose. [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) covers
 the code, the design, the tests and the adb commands.
 
-## Credits
+## Licence and credits
+
+Quiet is released under the [MIT License](LICENSE).
 
 The typeface is [Inter](https://rsms.me/inter/) by Rasmus Andersson, under the
 [SIL Open Font License 1.1](app/src/main/assets/licenses/Inter-OFL.txt).
