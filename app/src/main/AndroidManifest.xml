@@ -18,6 +18,8 @@
         <intent>
             <action android:name="android.settings.SETTINGS" />
         </intent>
+        <!-- Is this a Google TV? Then Quiet offers to set up the Home button. -->
+        <package android:name="com.google.android.apps.tv.launcherx" />
     </queries>
 
     <application

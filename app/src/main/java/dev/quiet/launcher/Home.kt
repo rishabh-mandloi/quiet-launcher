@@ -29,6 +29,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,6 +40,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,7 +48,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -57,6 +61,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -85,28 +90,39 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.zIndex
 import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 // ---- Layout (dp on a 960 x 540 dp screen) -------------------------------------------------------
@@ -151,7 +167,14 @@ interface HomeActions {
     fun sortAz()
     fun appInfo(app: LauncherApp)
     fun uninstall(app: LauncherApp)
+    /** Stops showing [app] anywhere, until [unhide]. */
+    fun hide(app: LauncherApp)
+    fun unhide(app: LauncherApp)
     fun menuOpened()
+    /** The first-run offer to set up the Home button is on screen: don't make it again. */
+    fun homeSwitchOffered()
+    /** Opens the TV settings page where the Home switch is turned on and off. */
+    fun openHomeSwitchSettings()
     fun tick()
 }
 
@@ -165,6 +188,8 @@ interface HomeActions {
 @Composable
 fun QuietHome(
     apps: List<LauncherApp>,
+    /** Apps the user has hidden, to choose from when bringing one back. */
+    hidden: List<LauncherApp>,
     favourites: List<String>,
     opened: Map<String, Long>,
     background: ImageBitmap?,
@@ -173,6 +198,12 @@ fun QuietHome(
     hint: Boolean,
     /** All apps are in the user's own order (offer "Sort A–Z"). */
     customOrder: Boolean,
+    /** Whether the Home button opens Quiet; null on TVs where the switch isn't needed. */
+    homeSwitch: Boolean?,
+    /** First run: offer to set up the Home button, once. */
+    offerHomeSwitch: Boolean,
+    /** The current time; read only where it is shown, so a new minute redraws just that. */
+    now: () -> Long,
     actions: HomeActions,
 ) {
     val byKey = remember(apps) { apps.associateBy { it.key } }
@@ -199,6 +230,8 @@ fun QuietHome(
     var focusedCell by remember { mutableStateOf<String?>(null) }
     val focusedApp = focusedCell?.let { byKey[it.substringAfter(':')] }
     var menuFor by remember { mutableStateOf<LauncherApp?>(null) }
+    var homePanel by remember { mutableStateOf(false) }
+    var hiddenPanel by remember { mutableStateOf(false) }
     var refocus by remember { mutableStateOf<String?>(null) }
     val requesters = remember { HashMap<String, FocusRequester>() }
     fun requester(cell: String) = requesters.getOrPut(cell) { FocusRequester() }
@@ -210,7 +243,11 @@ fun QuietHome(
     val gridTopPx = with(density) { GRID_TOP.roundToPx() }
     val fadePx = with(density) { FADE.roundToPx() }
     val strip by produceState<ImageBitmap?>(null, background, gridTopPx, fadePx) {
-        val bg = background ?: return@produceState
+        val bg = background
+        if (bg == null) {
+            value = null
+            return@produceState
+        }
         value = withContext(Dispatchers.Default) {
             runCatching { fadeStrip(bg.asAndroidBitmap(), gridTopPx, fadePx)?.asImageBitmap() }.getOrNull()
         }
@@ -291,6 +328,13 @@ fun QuietHome(
             runCatching { requester(firstCell).requestFocus() }
         }
     }
+    // Once there is a home screen behind it to come back to.
+    LaunchedEffect(offerHomeSwitch, focusedCell != null) {
+        if (offerHomeSwitch && focusedCell != null) {
+            homePanel = true
+            actions.homeSwitchOffered()
+        }
+    }
     // The focused app went away (uninstalled, disabled): put focus on the first tile, or the
     // remote would have nothing to move.
     LaunchedEffect(apps, savedFavApps) {
@@ -308,13 +352,16 @@ fun QuietHome(
         if (gone && menuFor == null) {
             val target = if (cell.startsWith("fav:") && apps.any { it.key == key }) "all:$key" else firstCell
             focusedCell = null
-            if (target != null) refocus = target
+            // Unless it is already on its way to a better place (the next tile, after hiding).
+            if (target != null && refocus == null) refocus = target
         }
     }
     // Home (or Back) while already home: glide back to the first tile.
     LaunchedEffect(homeSignal) {
         if (homeSignal > 0 && firstCell != null) {
             menuFor = null
+            homePanel = false
+            hiddenPanel = false
             // Home mid-move: keep where the app was put.
             if (moving != null) {
                 actions.reorder(movingFav, moveOrder)
@@ -328,18 +375,27 @@ fun QuietHome(
     // Favourites tile has just been removed.
     LaunchedEffect(refocus) {
         val cell = refocus ?: return@LaunchedEffect
-        refocus = null
-        val key = cell.substringAfter(':')
-        val exists = if (cell.startsWith("fav:")) favApps.any { it.key == key } else apps.any { it.key == key }
-        val target = if (exists) cell else "all:" + cell.substringAfter(':')
-        withFrameNanos { }
-        if (runCatching { requester(target).requestFocus() }.isFailure) {
-            grid.scrollToItem(indexOf(target).coerceAtLeast(0))
+        try {
+            val key = cell.substringAfter(':')
+            val exists = if (cell.startsWith("fav:")) favApps.any { it.key == key } else apps.any { it.key == key }
+            val target = when {
+                exists -> cell
+                apps.any { it.key == key } -> "all:$key"
+                // Uninstalled while its menu was open.
+                else -> firstCell
+            } ?: return@LaunchedEffect
             withFrameNanos { }
+            if (grid.layoutInfo.visibleItemsInfo.none { it.key == target }) {
+                grid.scrollToItem(indexOf(target).coerceAtLeast(0))
+                withFrameNanos { }
+            }
             runCatching { requester(target).requestFocus() }
+            // The tile may have moved under focus (sorted, placed): bring its row back to the pivot.
+            followToPivot(target)
+        } finally {
+            // Only now: clearing it restarts this effect, which would cancel the work above.
+            if (refocus == cell) refocus = null
         }
-        // The tile may have moved under focus (sorted, placed): bring its row back to the pivot.
-        followToPivot(target)
     }
 
     Box(
@@ -358,12 +414,13 @@ fun QuietHome(
                 }
             },
     ) {
-        Header(Modifier.fillMaxWidth().padding(start = SIDE, end = SIDE, top = 34.dp))
+        Header(now, Modifier.fillMaxWidth().padding(start = SIDE, end = SIDE, top = 34.dp))
         Hero(
             focusedApp,
             opened,
             hint,
             moving != null,
+            now,
             Modifier
                 .fillMaxWidth()
                 .padding(start = SIDE, end = SIDE, top = 70.dp)
@@ -445,15 +502,63 @@ fun QuietHome(
                 add(MenuOption("Move") { startMove(cell) })
             }
             if (!inFav && customOrder) add(MenuOption("Sort all apps A–Z") { actions.sortAz() })
-            if (!app.isSettings) add(MenuOption("App info") { actions.appInfo(app) })
+            if (app.isSettings && homeSwitch != null) add(MenuOption("Home button") { homePanel = true })
+            if (app.isSettings && hidden.isNotEmpty()) add(MenuOption("Hidden apps") { hiddenPanel = true })
+            if (!app.isSettings) {
+                add(MenuOption("Hide") {
+                    // On to the next tile, so several can be hidden in a row.
+                    val row = if (inFav) savedFavApps else apps
+                    val i = row.indexOfFirst { it.key == app.key }
+                    val next = row.getOrNull(i + 1) ?: row.getOrNull(i - 1)
+                    if (next != null) refocus = (if (inFav) "fav:" else "all:") + next.key
+                    actions.hide(app)
+                })
+            }
+            if (!app.isSettings && !app.isInput) add(MenuOption("App info") { actions.appInfo(app) })
             if (!app.isSystem && !app.isSettings) add(MenuOption("Uninstall") { actions.uninstall(app) })
         }
         AppMenu(
             app = app,
-            meta = metaLine(app, opened[app.key], hint = false),
+            meta = metaLine(app, opened[app.key], now(), hint = false),
             options = options,
             onDismiss = {
                 menuFor = null
+                refocus = focusedCell
+            },
+            onTick = actions::tick,
+        )
+    }
+
+    if (hiddenPanel) {
+        val options = hidden.map { app ->
+            MenuOption(app.label) {
+                refocus = "all:" + app.key
+                actions.unhide(app)
+            }
+        } + MenuOption("Close") {}
+        Panel(
+            400.dp,
+            options,
+            onDismiss = {
+                hiddenPanel = false
+                refocus = focusedCell
+            },
+            onTick = actions::tick,
+        ) {
+            Column(Modifier.padding(horizontal = 14.dp)) {
+                Text("Hidden apps", style = QuietType.MenuTitle, color = Palette.Ink)
+                Spacer(Modifier.height(10.dp))
+                Text("Choose an app to show it again.", style = QuietType.Body, color = Palette.Ink2)
+            }
+        }
+    }
+
+    if (homePanel && homeSwitch != null) {
+        HomeSwitchPanel(
+            on = homeSwitch,
+            onOpenSettings = actions::openHomeSwitchSettings,
+            onDismiss = {
+                homePanel = false
                 refocus = focusedCell
             },
             onTick = actions::tick,
@@ -464,23 +569,17 @@ fun QuietHome(
 // ---- Header and headline ---------------------------------------------------------------------
 
 @Composable
-private fun Header(modifier: Modifier) {
+private fun Header(now: () -> Long, modifier: Modifier) {
     val ctx = LocalContext.current
-    val now by produceState(System.currentTimeMillis()) {
-        while (true) {
-            delay(60_000L - value % 60_000L + 250L)
-            value = System.currentTimeMillis()
-        }
-    }
-    val minute = now / 60_000L
+    val t = now()
     // Weekday, day and month, in the order and words of the TV's language.
-    val date = remember(minute) {
+    val date = remember(t) {
         val locale = Locale.getDefault()
-        SimpleDateFormat(DateFormat.getBestDateTimePattern(locale, "EEEEdMMMM"), locale).format(Date(now))
+        SimpleDateFormat(DateFormat.getBestDateTimePattern(locale, "EEEEdMMMM"), locale).format(Date(t)).uppercase(locale)
     }
-    val time = remember(minute) { DateFormat.getTimeFormat(ctx).format(Date(now)) }
+    val time = remember(t) { DateFormat.getTimeFormat(ctx).format(Date(t)) }
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        Text(date.uppercase(), style = QuietType.Eyebrow, color = Palette.Ink3)
+        Text(date, style = QuietType.Eyebrow, color = Palette.Ink3)
         Spacer(Modifier.weight(1f))
         Text(time, style = QuietType.Clock, color = Palette.Ink2)
     }
@@ -488,7 +587,14 @@ private fun Header(modifier: Modifier) {
 
 /** The focused app's name, large, with one quiet line under it. Changes slide up softly. */
 @Composable
-private fun Hero(app: LauncherApp?, opened: Map<String, Long>, hint: Boolean, moving: Boolean, modifier: Modifier) {
+private fun Hero(
+    app: LauncherApp?,
+    opened: Map<String, Long>,
+    hint: Boolean,
+    moving: Boolean,
+    now: () -> Long,
+    modifier: Modifier,
+) {
     AnimatedContent(
         targetState = app,
         transitionSpec = {
@@ -513,7 +619,7 @@ private fun Hero(app: LauncherApp?, opened: Map<String, Long>, hint: Boolean, mo
             Spacer(Modifier.height(2.dp))
             Text(
                 if (moving) "Move with the arrows   ·   OK to place   ·   Back to cancel"
-                else a?.let { metaLine(it, opened[it.key], hint) } ?: "",
+                else a?.let { metaLine(it, opened[it.key], now(), hint) } ?: "",
                 style = QuietType.Meta,
                 color = Palette.Ink2,
                 maxLines = 1,
@@ -527,22 +633,22 @@ private fun Hero(app: LauncherApp?, opened: Map<String, Long>, hint: Boolean, mo
  * last opened from here). Nothing rather than filler; until the options menu has been found,
  * apps with nothing to say point to it instead.
  */
-private fun metaLine(app: LauncherApp, openedAt: Long?, hint: Boolean): String {
+private fun metaLine(app: LauncherApp, openedAt: Long?, now: Long, hint: Boolean): String {
     val kind = if (app.isSettings) "System" else app.category
-    val last = openedAt?.let { "Opened " + ago(it) }
+    val last = openedAt?.let { "Opened " + ago(it, now) }
     val line = listOfNotNull(kind, last).joinToString("   ·   ")
     return if (line.isEmpty() && hint) "Hold OK for options" else line
 }
 
-private fun ago(t: Long): String {
-    val min = (System.currentTimeMillis() - t).coerceAtLeast(0L) / 60_000L
-    return when {
-        min < 1 -> "just now"
-        min < 60 -> "$min min ago"
-        min < 24 * 60 -> "${min / 60} h ago"
-        min < 48 * 60 -> "yesterday"
-        else -> "${min / (24 * 60)} days ago"
-    }
+internal fun ago(t: Long, now: Long, zone: ZoneId = ZoneId.systemDefault()): String {
+    val min = (now - t).coerceAtLeast(0L) / 60_000L
+    if (min < 1) return "just now"
+    if (min < 60) return "$min min ago"
+    if (min < 24 * 60) return "${min / 60} h ago"
+    // Days by the calendar: 47 hours ago is often the day before yesterday.
+    fun day(at: Long) = Instant.ofEpochMilli(at).atZone(zone).toLocalDate()
+    val days = ChronoUnit.DAYS.between(day(t), day(now))
+    return if (days <= 1) "yesterday" else "$days days ago"
 }
 
 @Composable
@@ -585,6 +691,24 @@ private fun Tile(
     val longFired = remember { booleanArrayOf(false) }
     /** In move mode, OK/Back act on release only if they were pressed in move mode. */
     val armed = remember { booleanArrayOf(false) }
+    /** Tiles run right to left in right-to-left languages, so the arrows' steps swap too. */
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    // For everything but the remote's keys: a screen reader's click, an air mouse, touch.
+    val click by rememberUpdatedState<() -> Unit> {
+        if (moving) {
+            onPlace(true)
+        } else if (!dimmed) {
+            runCatching { requester.requestFocus() }
+            onOpen()
+        }
+    }
+    val longClick by rememberUpdatedState<() -> Unit> {
+        if (!moving && !dimmed) {
+            // The menu acts on the focused tile, so that has to be this one.
+            runCatching { requester.requestFocus() }
+            onMenu()
+        }
+    }
     val f by animateFloatAsState(if (focused) 1f else 0f, spring(dampingRatio = 1f, stiffness = 420f), label = "focus")
     val p by animateFloatAsState(if (pressed) 1f else 0f, spring(dampingRatio = 1f, stiffness = 1100f), label = "press")
     val m by animateFloatAsState(if (moving) 1f else 0f, spring(dampingRatio = 1f, stiffness = 420f), label = "moving")
@@ -612,8 +736,8 @@ private fun Tile(
                 val code = ev.nativeKeyEvent.keyCode
                 if (moving) {
                     val step = when (code) {
-                        NativeKeyEvent.KEYCODE_DPAD_LEFT -> -1
-                        NativeKeyEvent.KEYCODE_DPAD_RIGHT -> 1
+                        NativeKeyEvent.KEYCODE_DPAD_LEFT -> if (rtl) 1 else -1
+                        NativeKeyEvent.KEYCODE_DPAD_RIGHT -> if (rtl) -1 else 1
                         NativeKeyEvent.KEYCODE_DPAD_UP -> -COLUMNS
                         NativeKeyEvent.KEYCODE_DPAD_DOWN -> COLUMNS
                         else -> 0
@@ -659,6 +783,12 @@ private fun Tile(
                     else -> false
                 }
             }
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                onClick(label = "Open") { click(); true }
+                onLongClick(label = "Options") { longClick(); true }
+            }
+            .pointerInput(Unit) { detectTapGestures(onLongPress = { longClick() }, onTap = { click() }) }
             .focusable(),
         contentAlignment = Alignment.Center,
     ) {
@@ -730,6 +860,64 @@ private fun AppMenu(
     onDismiss: () -> Unit,
     onTick: () -> Unit,
 ) {
+    Panel(400.dp, options, onDismiss, onTick) {
+        Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            AppArt(app, 52.dp)
+            Spacer(Modifier.width(16.dp))
+            Column {
+                Text(app.label, style = QuietType.MenuTitle, color = Palette.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (meta.isNotEmpty()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(meta, style = QuietType.Meta, color = Palette.Ink3, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * How to make the Home button open Quiet, or stop it. Only the TV's own settings can turn the
+ * switch on, and Android puts an alarming warning in front of it, so say what to look for and
+ * what the warning is about before going there.
+ */
+@Composable
+private fun HomeSwitchPanel(on: Boolean, onOpenSettings: () -> Unit, onDismiss: () -> Unit, onTick: () -> Unit) {
+    val name = stringResource(R.string.home_switch_label)
+    val lines = if (on) {
+        listOf("To go back to Google's home screen, turn off “$name” under Services in the TV's Accessibility settings.")
+    } else {
+        listOf(
+            "The Home button opens Google's home screen. To open Quiet instead, turn on “$name” " +
+                "under Services in the TV's Accessibility settings.",
+            "Android will warn that it can collect the text you type. Quiet doesn't: it only " +
+                "notices when Google's home screen opens.",
+            "To find this again, hold OK on Settings.",
+        )
+    }
+    val options = listOf(
+        MenuOption("Open Accessibility settings", onOpenSettings),
+        MenuOption(if (on) "Close" else "Not now") {},
+    )
+    Panel(480.dp, options, onDismiss, onTick) {
+        Column(Modifier.padding(horizontal = 14.dp)) {
+            Text(if (on) "Home opens Quiet" else "Make Home open Quiet", style = QuietType.MenuTitle, color = Palette.Ink)
+            lines.forEach {
+                Spacer(Modifier.height(10.dp))
+                Text(it, style = QuietType.Body, color = Palette.Ink2)
+            }
+        }
+    }
+}
+
+/** A small panel over the dimmed page: a header, then a short list of actions. */
+@Composable
+private fun Panel(
+    width: Dp,
+    options: List<MenuOption>,
+    onDismiss: () -> Unit,
+    onTick: () -> Unit,
+    header: @Composable () -> Unit,
+) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val view = LocalView.current
         SideEffect { (view.parent as? DialogWindowProvider)?.window?.setDimAmount(0.62f) }
@@ -746,25 +934,16 @@ private fun AppMenu(
         val shape = RoundedCornerShape(26.dp)
         Column(
             Modifier
-                .width(400.dp)
+                .width(width)
                 .background(Palette.Panel, shape)
                 .border(1.dp, Palette.Hairline, shape)
                 .padding(horizontal = 18.dp, vertical = 22.dp),
         ) {
-            Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                AppArt(app, 52.dp)
-                Spacer(Modifier.width(16.dp))
-                Column {
-                    Text(app.label, style = QuietType.MenuTitle, color = Palette.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (meta.isNotEmpty()) {
-                        Spacer(Modifier.height(2.dp))
-                        Text(meta, style = QuietType.Meta, color = Palette.Ink3, maxLines = 1)
-                    }
-                }
-            }
+            header()
             Spacer(Modifier.height(18.dp))
             Column(
-                Modifier.drawBehind {
+                // Hidden apps can be more than fit: the list scrolls with the focus.
+                Modifier.heightIn(max = MENU_ROW * 7).verticalScroll(rememberScrollState()).drawBehind {
                     if (focusedRow >= 0) {
                         drawRoundRect(
                             Palette.Paper,
@@ -838,7 +1017,13 @@ private fun MenuRow(label: String, lit: Boolean, requester: FocusRequester?, onF
             .padding(horizontal = 14.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
-        Text(label, style = QuietType.MenuItem, color = lerp(Palette.Ink, Palette.InkOnPaper, f))
+        Text(
+            label,
+            style = QuietType.MenuItem,
+            color = lerp(Palette.Ink, Palette.InkOnPaper, f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

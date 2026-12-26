@@ -11,12 +11,18 @@ screen comes from the apps' own icons.
 - **Favourites** and **All apps**. Favourites starts with common streaming apps and fills up to
   five from A–Z. All apps is A–Z with Settings last.
 - **Hold OK** on an app for options: Open, Add to / Remove from Favourites, Move, Sort all apps
-  A–Z, App info, Uninstall.
+  A–Z, Hide, App info, Uninstall.
+- **Hide** puts an app away without uninstalling it. To bring it back, hold OK on Settings and
+  choose Hidden apps; it returns to its old place.
+- **Inputs**: a TV's HDMI and other sockets are listed among the apps, under the name of the
+  console or box in them if it gives one. Sticks and boxes have no inputs, so none are shown.
 - **Move**: lift an app, then use the arrows to move it through its section. OK places it and
   Back cancels. Your order is saved, and newly installed apps go at the end.
 - The line under the headline shows the app's category and when you last opened it from Quiet.
 - Soft interface sounds that follow the TV's "system sounds" setting.
 - Back, or Home while already home, returns to the first tile. Home from an app keeps your place.
+- On Google TV, Quiet offers once to set up the **Home button** so it opens Quiet. To find this
+  again, hold OK on Settings and choose Home button.
 
 ## Design
 
@@ -40,7 +46,8 @@ screen comes from the apps' own icons.
 | File | What it does |
 | --- | --- |
 | `Home.kt` | Layout, tiles, hold-OK menu, move mode, pivot scrolling |
-| `Apps.kt` | Loads apps, bakes icons and banners, favourites, order and "last opened" (SharedPreferences) |
+| `Apps.kt` | Loads apps, bakes icons and banners, favourites, order, hidden apps and "last opened" (SharedPreferences) |
+| `Inputs.kt` | Lists the TV's HDMI and other inputs and draws their icon |
 | `Theme.kt` | Palette, type, baked background |
 | `MainActivity.kt` | State and actions: launching (scaling up from the tile), favourites, app info, uninstall |
 | `HomeSwitchService.kt` | Optional accessibility service that makes the Home button open Quiet on Google TV |
@@ -48,13 +55,21 @@ screen comes from the apps' own icons.
 
 ## Building
 
-You need JDK 17 and the Android SDK (compileSdk 35, minSdk 26).
+You need JDK 17 and the Android SDK (compileSdk 35, minSdk 26). Point `ANDROID_HOME` at the SDK,
+or put `sdk.dir` in `local.properties`. On macOS and Linux use `./gradlew`.
 
 ```powershell
 .\gradlew.bat assembleRelease
 ```
 
-The APK is written to `app/build/outputs/apk/release/app-release.apk`. Release builds are signed
+The APK is written to `app/build/outputs/apk/release/app-release.apk`. To install it on a TV with
+USB or wireless debugging on:
+
+```powershell
+adb install -r app/build/outputs/apk/release/app-release.apk
+```
+
+Release builds are signed
 with the debug key for convenience. Set up your own signing config before you distribute it.
 
 ## Making the Home button open Quiet (Google TV)
@@ -66,8 +81,13 @@ front and opens Quiet on top of it. You may see Google's home screen for a momen
 The service only listens to window changes from Google's launcher package and reads nothing on
 screen. If Quiet repeatedly fails to come up, the service backs off, so the TV never gets stuck.
 
-To turn it on with adb after installing Quiet, run the commands below. If other accessibility
-services are already enabled, merge the value with theirs, separated by `:`.
+To turn it on or off with the remote, hold OK on Settings in Quiet, choose **Home button**, then
+**Open Accessibility settings**. Under Services, open **Quiet Home button** and choose Enable.
+Android warns that the service can collect the text you type. It shows the same warning for every
+accessibility service; this one only gets the events described above.
+
+To turn it on with adb instead, run the commands below. If other accessibility services are
+already enabled, merge the value with theirs, separated by `:`.
 
 ```powershell
 adb shell settings put secure enabled_accessibility_services dev.quiet.launcher/.HomeSwitchService
@@ -76,6 +96,20 @@ adb shell settings put secure enabled_accessibility_services dev.quiet.launcher/
 ```powershell
 adb shell settings put secure accessibility_enabled 1
 ```
+
+To turn it off again, take Quiet out of that list. If it was the only service in it:
+
+```powershell
+adb shell settings delete secure enabled_accessibility_services
+```
+
+## Tests
+
+```powershell
+.\gradlew.bat testDebugUnitTest
+```
+
+These run on the PC, without a TV or emulator.
 
 ## Testing on an emulator
 

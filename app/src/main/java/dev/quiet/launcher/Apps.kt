@@ -22,10 +22,11 @@ import android.provider.Settings
 import android.util.DisplayMetrics
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import java.text.Collator
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** One launchable app. [key] is its package name. */
+/** One launchable app, or an input of the TV. [key] is its package name, or the input's id. */
 data class LauncherApp(
     val key: String,
     val label: String,
@@ -39,6 +40,8 @@ data class LauncherApp(
     val category: String?,
     val isSystem: Boolean,
     val isSettings: Boolean,
+    /** One of the TV's inputs (HDMI 1...) rather than an app. */
+    val isInput: Boolean = false,
 )
 
 /** Icon size on screen at rest, in dp. */
@@ -56,7 +59,10 @@ object Apps {
     private const val KEY_FAVOURITES = "favourites"
     private const val KEY_OPENED = "opened:"
     private const val KEY_ORDER = "order"
+    private const val KEY_HIDDEN = "hidden"
     private const val KEY_MENU_USED = "menu_used"
+    private const val KEY_HOME_OFFERED = "home_switch_offered"
+    private const val KEY_HOME_SEEN = "home_switch_seen"
     private const val SETTINGS_KEY = "quiet.settings"
 
     /** Seed for Favourites on a fresh install: the usual streaming apps, if present. */
@@ -94,14 +100,22 @@ object Apps {
             val stamp = ai.applicationInfo.sourceDir + "@" + iconPx
             live += id
             artCache[id]?.takeIf { it.stamp == stamp }?.let { return it }
-            val icon = if (ai.iconResource != 0 || ai.applicationInfo.icon != 0) bestIcon(pm, ai) ?: ri.loadIcon(pm) else null
-            val banner = if (icon == null) bestBanner(pm, ai) else null
-            val bmp = when {
-                icon != null -> bakeIcon(icon, iconPx)
-                banner != null -> bakeBanner(banner, iconPx)
-                else -> bakeIcon(pm.defaultActivityIcon, iconPx)
+            // Icons are other people's files: one that can't be read or drawn (broken, or far too
+            // big) gets the standard icon, rather than taking the whole home screen down with it.
+            val own = runCatching {
+                val icon = if (ai.iconResource != 0 || ai.applicationInfo.icon != 0) bestIcon(pm, ai) ?: ri.loadIcon(pm) else null
+                val banner = if (icon == null) bestBanner(pm, ai) else null
+                when {
+                    icon != null -> bakeIcon(icon, iconPx)
+                    banner != null -> bakeBanner(banner, iconPx)
+                    else -> null
+                }
             }
-            return Art(bmp.asImageBitmap(), stamp).also { artCache[id] = it }
+            val bmp = own.getOrNull() ?: bakeIcon(pm.defaultActivityIcon, iconPx)
+            val art = Art(bmp.asImageBitmap(), stamp)
+            // Not kept after a failure, so the next load tries again.
+            if (own.isSuccess) artCache[id] = art
+            return art
         }
 
         fun add(ri: ResolveInfo, intent: Intent, settings: Boolean) {
@@ -122,7 +136,7 @@ object Apps {
         }
 
         val settingsIntent = Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        pm.resolveActivity(settingsIntent, 0)?.let { add(it, settingsIntent, settings = true) }
+        pm.resolveActivity(settingsIntent, 0)?.let { runCatching { add(it, settingsIntent, settings = true) } }
 
         for (category in listOf(Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER)) {
             pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(category), 0).forEach { ri ->
@@ -130,18 +144,40 @@ object Apps {
                     .addCategory(category)
                     .setComponent(ComponentName(ri.activityInfo.packageName, ri.activityInfo.name))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-                add(ri, intent, settings = false)
+                // An app that fails outright is left out; the others still show.
+                runCatching { add(ri, intent, settings = false) }
             }
         }
 
+        // A TV that can't list its inputs still shows its apps.
+        for (port in runCatching { Inputs.load(ctx) }.getOrDefault(emptyList())) {
+            val id = "input:" + port.number
+            live += id
+            val art = artCache[id]?.takeIf { it.stamp == "$iconPx" }
+                ?: Art(bakeIcon(InputIcon(port.number), iconPx).asImageBitmap(), "$iconPx").also { artCache[id] = it }
+            result += LauncherApp(
+                key = "input:" + port.id,
+                label = port.label,
+                intent = Inputs.intent(port),
+                art = art.image,
+                category = "Input",
+                isSystem = true,
+                isSettings = false,
+                isInput = true,
+            )
+        }
+
         artCache.keys.retainAll(live)
-        // A–Z, Settings last.
-        return result.sortedWith(compareBy<LauncherApp>({ it.isSettings }, { it.label.lowercase() }))
+        return result.sortedWith(aToZ())
     }
+
+    /** A–Z as the TV's language sorts it (É with E, not after Z), Settings last. */
+    fun aToZ(): Comparator<LauncherApp> =
+        compareBy<LauncherApp> { it.isSettings }.thenBy(Collator.getInstance()) { it.label }
 
     // ---- Favourites and history (small, so plain SharedPreferences) -------------------------
 
-    fun favourites(ctx: Context, apps: List<LauncherApp>): List<String> {
+    fun favourites(ctx: Context, apps: List<LauncherApp>, save: Boolean): List<String> {
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val installed = apps.mapTo(HashSet()) { it.key }
         val saved = prefs.getString(KEY_FAVOURITES, null)
@@ -151,15 +187,35 @@ object Apps {
         val seed = preferred.filter { it in installed }.toMutableList()
         for (a in apps) {
             if (seed.size >= 5) break
-            if (!a.isSettings && a.key !in seed) seed += a.key
+            if (!a.isSettings && !a.isInput && a.key !in seed) seed += a.key
         }
-        saveFavourites(ctx, seed)
+        if (save) saveFavourites(ctx, seed, installed)
         return seed
     }
 
-    fun saveFavourites(ctx: Context, keys: List<String>) {
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_FAVOURITES, keys.joinToString("\n")).apply()
+    fun saveFavourites(ctx: Context, keys: List<String>, installed: Set<String>) =
+        saveKeys(ctx, KEY_FAVOURITES, keys, installed)
+
+    private fun saveKeys(ctx: Context, name: String, keys: List<String>, installed: Set<String>) {
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val saved = prefs.getString(name, null).orEmpty().split("\n").filter { it.isNotEmpty() }
+        prefs.edit().putString(name, keepMissing(saved, keys, installed).joinToString("\n")).apply()
+    }
+
+    /**
+     * [keys] plus the [saved] ones whose app isn't [installed] right now, each kept after the app
+     * it followed. An app is missing for a while when it is updating or on a drive that is
+     * unplugged; saving some other change just then mustn't lose its place.
+     */
+    internal fun keepMissing(saved: List<String>, keys: List<String>, installed: Set<String>): List<String> {
+        val out = keys.toMutableList()
+        saved.forEachIndexed { i, key ->
+            if (key !in installed && key !in out) {
+                val before = saved.subList(0, i).lastOrNull { it in out }
+                out.add(if (before == null) 0 else out.indexOf(before) + 1, key)
+            }
+        }
+        return out
     }
 
     /**
@@ -177,11 +233,22 @@ object Apps {
     fun hasOrder(ctx: Context): Boolean =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).contains(KEY_ORDER)
 
-    /** Saves the arranged order of All apps; null goes back to A–Z. */
-    fun saveOrder(ctx: Context, keys: List<String>?) {
-        val e = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-        if (keys == null) e.remove(KEY_ORDER) else e.putString(KEY_ORDER, keys.joinToString("\n"))
-        e.apply()
+    /** Saves the arranged order of All apps. */
+    fun saveOrder(ctx: Context, keys: List<String>, installed: Set<String>) =
+        saveKeys(ctx, KEY_ORDER, keys, installed)
+
+    /** Back to A–Z. */
+    fun clearOrder(ctx: Context) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY_ORDER).apply()
+    }
+
+    /** Apps the user has put away: installed, but not shown. */
+    fun hidden(ctx: Context): Set<String> =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_HIDDEN, null).orEmpty()
+            .split("\n").filterTo(LinkedHashSet()) { it.isNotEmpty() }
+
+    fun saveHidden(ctx: Context, keys: Set<String>) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_HIDDEN, keys.joinToString("\n")).apply()
     }
 
     fun openedTimes(ctx: Context): Map<String, Long> =
@@ -206,6 +273,25 @@ object Apps {
 
     fun markMenuUsed(ctx: Context) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_MENU_USED, true).apply()
+    }
+
+    fun homeSwitchOffered(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_HOME_OFFERED, false)
+
+    fun markHomeSwitchOffered(ctx: Context) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_HOME_OFFERED, true).apply()
+    }
+
+    /** Whether the Home switch was on when last looked at; null if never. */
+    fun homeSwitchSeen(ctx: Context): Boolean? {
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return if (prefs.contains(KEY_HOME_SEEN)) prefs.getBoolean(KEY_HOME_SEEN, false) else null
+    }
+
+    fun markHomeSwitchSeen(ctx: Context, on: Boolean) {
+        if (homeSwitchSeen(ctx) != on) {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_HOME_SEEN, on).apply()
+        }
     }
 
     fun packageOf(app: LauncherApp): String? = app.intent.component?.packageName

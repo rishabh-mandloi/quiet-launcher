@@ -52,6 +52,8 @@ object QuietType {
     val Clock = style(15f, FontWeight.Medium, features = "tnum")
     val MenuTitle = style(19f, FontWeight.SemiBold)
     val MenuItem = style(15f, FontWeight.Medium)
+    /** Sentences in a panel. */
+    val Body = style(15f, FontWeight.Medium).copy(lineHeight = 21.sp)
 
     @OptIn(ExperimentalTextApi::class)
     private fun style(size: Float, weight: FontWeight, tracking: Float? = null, features: String? = null): TextStyle {
