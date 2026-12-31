@@ -146,6 +146,19 @@ class HomeTest {
         assertEquals(listOf("Alpha"), launched)
     }
 
+    /** As at power-on: the page is up before the apps are. More than one row of favourites. */
+    @Test
+    fun opensAtFavouritesWhenTheAppsLoadLate() {
+        apps = emptyList()
+        favourites = emptyList()
+        show()
+        favourites = listOf("Alpha") + (1..9).map { "Favourite $it" }
+        apps = (favourites + (1..60).map { "Other $it" }).map(::app)
+        rule.waitForIdle()
+        rule.onNodeWithText("FAVOURITES").assertIsDisplayed()
+        tile("Alpha", 0).assertIsFocused()
+    }
+
     @Test
     fun removingAFavouriteKeepsFocusOnTheAppInAllApps() {
         show()

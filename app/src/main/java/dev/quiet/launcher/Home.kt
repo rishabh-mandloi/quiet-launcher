@@ -485,8 +485,12 @@ fun QuietHome(
                     item(key = "h:fav", span = { GridItemSpan(maxLineSpan) }) { SectionLabel("Favourites") }
                     favApps.forEach { cell("fav:", it) }
                 }
-                item(key = "h:all", span = { GridItemSpan(maxLineSpan) }) { SectionLabel("All apps", allApps.size) }
-                allApps.forEach { cell("all:", it) }
+                // Not before the apps have loaded: the grid holds its place by its first item, so
+                // Favourites arriving above this label would start off scrolled out of sight.
+                if (allApps.isNotEmpty()) {
+                    item(key = "h:all", span = { GridItemSpan(maxLineSpan) }) { SectionLabel("All apps", allApps.size) }
+                    allApps.forEach { cell("all:", it) }
+                }
             }
         }
     }
